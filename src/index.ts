@@ -1,7 +1,6 @@
 import { App } from '@slack/bolt';
 import { config } from './config';
 import { KlaviyoClient } from './klaviyo/client';
-import { createCampaignRevenueHandler } from './slack/commands';
 import { createEmailsSentHandler } from './slack/emailsSent';
 
 function isValidTimezone(tz: string): boolean {
@@ -44,8 +43,10 @@ async function main() {
   });
 
   // Register slash command handler
-  app.command('/campaign-revenue', createCampaignRevenueHandler(klaviyoClient));
-  app.command('/emails-sent', createEmailsSentHandler(klaviyoClient, timeZone));
+  // /campaign-revenue used to be a separate, slow command; it now gives the same answer as /emails-sent.
+  const emailsSent = createEmailsSentHandler(klaviyoClient, timeZone);
+  app.command('/emails-sent', emailsSent);
+  app.command('/campaign-revenue', emailsSent);
 
   // Start the app
   await app.start();

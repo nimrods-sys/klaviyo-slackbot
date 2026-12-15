@@ -1,10 +1,10 @@
 import axios, { AxiosInstance } from 'axios';
 import {
-  KlaviyoCampaignsResponse,
   KlaviyoMetricAggregateResponse,
   KlaviyoMetricsResponse,
-  CampaignRevenue,
   CampaignRates,
+  CampaignDay,
+  CampaignResult,
 } from './types';
 
 export class KlaviyoClient {
@@ -26,171 +26,10 @@ export class KlaviyoClient {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
-  async getCampaignsByDate(date: string): Promise<CampaignRevenue[]> {
-    try {
-      // Fetch campaigns with pagination (limited to recent campaigns only)
-      let allCampaigns: any[] = [];
-
-      const targetDateStr = new Date(date).toISOString().split('T')[0];
-      console.log(`Looking for campaigns on date: ${targetDateStr}`);
-
-      // Fetch both email and SMS campaigns (Klaviyo requires channel filter)
-      const channels = ['email', 'sms'];
-
-      for (const channel of channels) {
-        let nextUrl: string | undefined = undefined;
-        let pageCount = 0;
-
-        console.log(`Fetching ${channel} campaigns...`);
-
-        do {
-          const response: { data: KlaviyoCampaignsResponse } = await this.client.get<KlaviyoCampaignsResponse>(
-            nextUrl || '/campaigns',
-            {
-              params: nextUrl ? undefined : {
-                'filter': `equals(messages.channel,"${channel}"),equals(status,"Sent")`,
-              },
-            }
-          );
-
-          if (response.data.data && response.data.data.length > 0) {
-            allCampaigns = allCampaigns.concat(response.data.data);
-            pageCount++;
-            console.log(`Fetched ${channel} page ${pageCount}: ${response.data.data.length} campaigns`);
-          }
-
-          nextUrl = response.data.links?.next;
-        } while (nextUrl && pageCount < 5); // Limit to 5 pages per channel
-      }
-
-      if (allCampaigns.length === 0) {
-        console.log('No campaigns returned from Klaviyo API');
-        return [];
-      }
-
-      console.log(`Found ${allCampaigns.length} total campaigns from Klaviyo`);
-
-      // Filter campaigns by the specified date (client-side)
-      const campaignsOnDate = allCampaigns.filter((campaign) => {
-        const sendTime = campaign.attributes.send_time ||
-                        campaign.attributes.scheduled_at ||
-                        campaign.attributes.send_strategy?.options_static?.datetime;
-
-        if (!sendTime) {
-          return false;
-        }
-
-        const campaignDate = new Date(sendTime).toISOString().split('T')[0];
-        return campaignDate === targetDateStr;
-      });
-
-      console.log(`Filtered to ${campaignsOnDate.length} campaigns matching ${targetDateStr}`);
-
-      // Fetch revenue for each campaign sequentially to avoid rate limits
-      const results: CampaignRevenue[] = [];
-      for (const campaign of campaignsOnDate) {
-        const revenue = await this.getCampaignRevenue(campaign.id, campaign.attributes.name, date);
-        results.push({
-          campaignId: campaign.id,
-          campaignName: campaign.attributes.name,
-          revenue,
-          sendTime: campaign.attributes.send_time || campaign.attributes.scheduled_at,
-        });
-
-        // Add a small delay between requests to avoid rate limits
-        if (results.length < campaignsOnDate.length) {
-          await this.sleep(500); // 500ms delay between requests
-        }
-      }
-
-      return results;
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        console.error('Klaviyo API error:', error.response?.data || error.message);
-        throw new Error(`Failed to fetch campaigns: ${error.response?.data?.errors?.[0]?.detail || error.message}`);
-      }
-      throw error;
-    }
-  }
-
   private readonly placedOrderMetricId: string = 'TdrsKG';
 
   private getPlacedOrderMetricId(): string {
     return this.placedOrderMetricId;
-  }
-
-  private async getCampaignRevenue(campaignId: string, campaignName: string, campaignDate: string): Promise<number> {
-    const maxRetries = 3;
-    let retryCount = 0;
-
-    while (retryCount <= maxRetries) {
-      try {
-        if (retryCount > 0) {
-          console.log(`Retry attempt ${retryCount} for campaign: ${campaignName}`);
-        } else {
-          console.log(`\n=== Fetching revenue for campaign: ${campaignName} ===`);
-          console.log(`Campaign ID: ${campaignId}`);
-        }
-
-        // Get the Placed Order metric ID
-        const metricId = this.getPlacedOrderMetricId();
-        if (retryCount === 0) {
-          console.log(`Using Placed Order metric ID: ${metricId}`);
-        }
-
-        // Use the correct POST endpoint for campaign values reports
-        const response = await this.client.post('/campaign-values-reports/', {
-          data: {
-            type: 'campaign-values-report',
-            attributes: {
-              statistics: ['conversions', 'conversion_uniques', 'conversion_value'],
-              filter: `equals(campaign_id,"${campaignId}")`,
-              conversion_metric_id: metricId,
-              timeframe: {
-                key: 'last_365_days'
-              }
-            }
-          }
-        });
-
-        console.log('Campaign values response:', JSON.stringify(response.data, null, 2));
-
-        const results = response.data.data?.attributes?.results;
-        if (results && results.length > 0) {
-          const conversionValue = results[0]?.statistics?.conversion_value;
-          if (conversionValue !== undefined && conversionValue !== null) {
-            console.log(`✓ Revenue for "${campaignName}": $${conversionValue}`);
-            return conversionValue;
-          }
-        }
-
-        console.log(`No revenue data found for campaign ${campaignName}`);
-        return 0;
-      } catch (error) {
-        if (axios.isAxiosError(error)) {
-          const status = error.response?.status;
-
-          // Handle rate limiting with retry
-          if (status === 429 && retryCount < maxRetries) {
-            const retryAfter = error.response?.data?.errors?.[0]?.detail?.match(/(\d+)\s+second/)?.[1];
-            const waitTime = retryAfter ? parseInt(retryAfter) * 1000 : Math.pow(2, retryCount) * 1000;
-
-            console.log(`Rate limited. Waiting ${waitTime}ms before retry...`);
-            await this.sleep(waitTime);
-            retryCount++;
-            continue;
-          }
-
-          console.error(`Error fetching revenue for campaign ${campaignName} (${campaignId}):`);
-          console.error('Status:', status);
-          console.error('Error data:', JSON.stringify(error.response?.data, null, 2));
-        }
-        return 0;
-      }
-    }
-
-    console.error(`Failed to fetch revenue for ${campaignName} after ${maxRetries} retries`);
-    return 0;
   }
 
   private receivedEmailMetricId?: string;
@@ -287,12 +126,28 @@ export class KlaviyoClient {
   }
 
   /**
-   * Open rate, click-to-open rate and click-to-order conversion rate (Placed Order) across all email campaigns
-   * sent between `start` and `end` (ISO 8601 with offset). Uses Klaviyo's campaign values
-   * report. Rates are combined across campaigns: open rate is unique opens / delivered, CTR is
-   * unique clicks / unique opens, and CVR is unique conversions / unique clicks.
+   * All campaigns (email and SMS) sent between `start` and `end` (ISO 8601 with offset), from one
+   * Klaviyo campaign values report: each campaign's deliveries and Placed Order revenue, plus
+   * open rate, click-to-open rate and click-to-order conversion rate across the email campaigns.
+   * Open rate is unique opens / delivered, CTR is unique clicks / unique opens, and CVR is unique
+   * conversions / unique clicks. With `withNames`, campaign names are looked up too (in parallel).
    */
-  async getCampaignRates(start: string, end: string): Promise<CampaignRates> {
+  async getCampaignDay(start: string, end: string, withNames = false): Promise<CampaignDay> {
+    // Klaviyo allows only ~2 campaign reports a minute, so finished days (which barely change)
+    // are reused for 30 minutes. Windows ending within the last day are always fetched fresh.
+    const key = `${start}|${end}|${withNames}`;
+    const cached = this.dayCache.get(key);
+    if (cached && cached.expires > Date.now()) return cached.day;
+    const day = await this.fetchCampaignDay(start, end, withNames);
+    if (new Date(end).getTime() < Date.now() - 24 * 60 * 60 * 1000) {
+      this.dayCache.set(key, { day, expires: Date.now() + 30 * 60 * 1000 });
+    }
+    return day;
+  }
+
+  private dayCache = new Map<string, { day: CampaignDay; expires: number }>();
+
+  private async fetchCampaignDay(start: string, end: string, withNames: boolean): Promise<CampaignDay> {
     try {
       const response = await this.withRateLimitRetry(
         () =>
@@ -300,8 +155,7 @@ export class KlaviyoClient {
             data: {
               type: 'campaign-values-report',
               attributes: {
-                statistics: ['delivered', 'opens_unique', 'clicks_unique', 'conversion_uniques'],
-                filter: 'equals(send_channel,"email")',
+                statistics: ['delivered', 'opens_unique', 'clicks_unique', 'conversion_uniques', 'conversion_value'],
                 conversion_metric_id: this.getPlacedOrderMetricId(),
                 timeframe: { start, end },
               },
@@ -310,33 +164,68 @@ export class KlaviyoClient {
         5
       );
 
-      const results: Array<{ statistics?: Record<string, number | null> }> =
-        response.data?.data?.attributes?.results ?? [];
-      const total = (key: string) => results.reduce((sum, r) => sum + (r.statistics?.[key] ?? 0), 0);
+      const results: Array<{
+        groupings?: { campaign_id?: string; send_channel?: string };
+        statistics?: Record<string, number | null>;
+      }> = response.data?.data?.attributes?.results ?? [];
+      const stat = (r: (typeof results)[number], key: string) => r.statistics?.[key] ?? 0;
 
+      // Rates cover email only, as before: SMS has no opens.
+      const email = results.filter((r) => r.groupings?.send_channel === 'email');
+      const total = (key: string) => email.reduce((sum, r) => sum + stat(r, key), 0);
       const delivered = total('delivered');
-      const rate = (key: string) => (delivered > 0 ? total(key) / delivered : 0);
       const rates: CampaignRates = {
-        campaigns: results.length,
+        campaigns: email.length,
         delivered,
         opens: total('opens_unique'),
         clicks: total('clicks_unique'),
         conversions: total('conversion_uniques'),
-        openRate: rate('opens_unique'),
+        openRate: delivered > 0 ? total('opens_unique') / delivered : 0,
         // CTR = people who clicked / people who opened (click-to-open rate), not / delivered.
         clickRate: total('opens_unique') > 0 ? total('clicks_unique') / total('opens_unique') : 0,
         // CVR = orders / people who clicked (click-to-order rate), not orders / delivered.
         conversionRate: total('clicks_unique') > 0 ? total('conversion_uniques') / total('clicks_unique') : 0,
       };
-      console.log(`Campaign rates ${start} -> ${end}:`, rates);
-      return rates;
+
+      // One row per campaign message; merge rows of the same campaign.
+      const byCampaign = new Map<string, CampaignResult>();
+      for (const r of results) {
+        const id = r.groupings?.campaign_id;
+        if (!id) continue;
+        const c = byCampaign.get(id) ?? { campaignId: id, name: id, channel: r.groupings?.send_channel ?? 'email', delivered: 0, revenue: 0 };
+        c.delivered += stat(r, 'delivered');
+        c.revenue += stat(r, 'conversion_value');
+        byCampaign.set(id, c);
+      }
+      const campaigns = [...byCampaign.values()].sort((a, b) => b.revenue - a.revenue);
+      if (withNames) await this.fillCampaignNames(campaigns);
+
+      const day: CampaignDay = { rates, revenue: campaigns.reduce((sum, c) => sum + c.revenue, 0), campaigns };
+      console.log(`Campaign day ${start} -> ${end}: ${campaigns.length} campaigns, revenue ${day.revenue}`, rates);
+      return day;
     } catch (error) {
       if (axios.isAxiosError(error)) {
         console.error('Klaviyo API error:', error.response?.data || error.message);
-        throw new Error(`Failed to fetch campaign rates: ${error.response?.data?.errors?.[0]?.detail || error.message}`);
+        throw new Error(`Failed to fetch campaign report: ${error.response?.data?.errors?.[0]?.detail || error.message}`);
       }
       throw error;
     }
+  }
+
+  /** Look up campaign names in parallel; a failed lookup keeps the id as the name. */
+  private async fillCampaignNames(campaigns: CampaignResult[]): Promise<void> {
+    await Promise.all(
+      campaigns.map(async (c) => {
+        try {
+          const res = await this.withRateLimitRetry(() =>
+            this.client.get(`/campaigns/${c.campaignId}`, { params: { 'fields[campaign]': 'name' } })
+          );
+          c.name = res.data?.data?.attributes?.name || c.campaignId;
+        } catch (error) {
+          console.warn(`Could not read name of campaign ${c.campaignId}`);
+        }
+      })
+    );
   }
 
   /** The account's timezone as configured in Klaviyo (needs the Accounts: Read scope). */

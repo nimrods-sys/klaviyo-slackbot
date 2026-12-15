@@ -122,9 +122,23 @@ export interface CampaignRates {
   conversionRate: number;
 }
 
-export interface CampaignRevenue {
+/** One campaign sent in a window, from Klaviyo's campaign values report. */
+export interface CampaignResult {
   campaignId: string;
-  campaignName: string;
+  /** Campaign name in Klaviyo; the id if the name couldn't be read. */
+  name: string;
+  channel: 'email' | 'sms' | string;
+  delivered: number;
+  /** Placed Order revenue attributed to the campaign. */
   revenue: number;
-  sendTime?: string;
+}
+
+/** Everything /emails-sent shows for one day of campaigns. */
+export interface CampaignDay {
+  /** Open/click/conversion rates across the day's email campaigns. */
+  rates: CampaignRates;
+  /** Placed Order revenue across all the day's campaigns, email and SMS. */
+  revenue: number;
+  /** The day's campaigns (email and SMS), highest revenue first. Names only when asked for. */
+  campaigns: CampaignResult[];
 }

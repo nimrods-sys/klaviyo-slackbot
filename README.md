@@ -4,8 +4,8 @@ A Slack bot that integrates with Klaviyo's API to fetch campaign information and
 
 ## Features
 
-- Slash command interface: `/campaign-revenue YYYY-MM-DD`
-- `/emails-sent [YYYY-MM-DD]`: how many people campaigns emailed on a day vs. the same weekday last year
+- `/emails-sent [YYYY-MM-DD]` (default today): people emailed by campaigns vs. the same weekday last year, open/click/conversion rates, campaign revenue, and every campaign sent that day (email and SMS) with its revenue
+- `/campaign-revenue [YYYY-MM-DD]`: kept as an alias of `/emails-sent`
 - Fetches all campaigns sent on a specific date
 - Displays revenue for each campaign
 - Shows total revenue across all campaigns
@@ -119,7 +119,7 @@ Ready to receive /campaign-revenue commands
 In any Slack channel where the bot is present, use the slash command:
 
 ```
-/campaign-revenue 2024-01-15
+/emails-sent 2024-01-15
 ```
 
 The bot will respond with:
